@@ -34,3 +34,9 @@ Short record of each unique verification run. Do not re-log identical repeats.
   constant-value band fully transparent, gradient layer keeps its 50% alpha,
   "100x80" size entry drives render size. `python tests/test_gui_smoke.py` —
   passed.
+- 2026-11-30: Consolidated end-to-end scenario: GDAL-style 4-band float32 TIFF
+  with a no-data rectangle, loaded with nodata=0 and resized; layers reordered
+  ([3,0,1,2]), styled (hot/viridis/cool/gray, one at 60%), rendered with d=200
+  and outline. Spec spacing math, no-data transparency, hot(0) collapse of a
+  constant band, and 60% alpha (153) all verified at layer centers.
+  `python /tmp/final_check.py` — passed (256x900 RGBA).
