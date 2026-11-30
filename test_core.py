@@ -160,20 +160,33 @@ def test_load_bands_float_tiff_planar_and_multipage():
     assert bands[0].min() <= bands[3].min()
 
 
+def _write_float4_tiff(path, h=8, w=6, bands=4):
+    """Write a GDAL-style multiband float32 TIFF that Pillow cannot read."""
+    import tifffile
+
+    arr = np.zeros((h, w, bands), np.float32)
+    for c in range(bands):
+        arr[..., c] = c + np.arange(h * w).reshape(h, w) * 0.1
+    with tifffile.TiffWriter(path) as tw:
+        tw.write(arr, photometric="minisblack", planarconfig="contig",
+                 extrasamples=["unspecified"] * (bands - 1))
+    return path
+
+
 def test_probe_file():
     import tifffile
 
     d = tempfile.mkdtemp(prefix="diagram_test_")
     good_png = os.path.join(d, "a.png")
     Image.new("L", (5, 5)).save(good_png)
-    assert core.probe_file(good_png) == {"reader": "pillow", "frames": 1}
+    assert core.probe_file(good_png) == {
+        "reader": "pillow", "frames": 1, "bands": 1, "size": (5, 5)
+    }
 
-    f_path = os.path.join(d, "f.tif")
-    with tifffile.TiffWriter(f_path) as tw:
-        tw.write(np.zeros((8, 6, 4), np.float32), photometric="minisblack",
-                 planarconfig="contig", extrasamples=["unspecified"] * 3)
+    f_path = _write_float4_tiff(os.path.join(d, "f.tif"))
     info = core.probe_file(f_path)
     assert info["reader"] == "tifffile" and info["frames"] == 1, info
+    assert info["bands"] == 4 and info["size"] == (6, 8), info
 
     bad = os.path.join(d, "bad.tif")
     with open(bad, "wb") as fh:
@@ -183,6 +196,36 @@ def test_probe_file():
         raise AssertionError("expected probe_file to fail on garbage")
     except Exception as exc:
         assert str(exc)  # the error message must be non-empty for the GUI
+
+
+def test_probe_band_count_matches_load_bands():
+    """probe_file's band count must equal what load_bands actually yields."""
+    import tifffile
+
+    d = tempfile.mkdtemp(prefix="diagram_test_")
+
+    rgb_png = os.path.join(d, "rgb.png")
+    Image.new("RGB", (4, 3)).save(rgb_png)
+
+    rgba_png = os.path.join(d, "rgba.png")
+    Image.new("RGBA", (4, 3)).save(rgba_png)
+
+    f4 = _write_float4_tiff(os.path.join(d, "float4.tif"))
+
+    planar = os.path.join(d, "planar.tif")
+    tifffile.imwrite(planar, np.zeros((3, 8, 6), np.float64),
+                     photometric="rgb", planarconfig="separate")
+
+    multipage = os.path.join(d, "multipage.tif")
+    with tifffile.TiffWriter(multipage) as tw:
+        for _ in range(2):
+            tw.write(np.zeros((8, 6, 2), np.float32), photometric="minisblack",
+                     planarconfig="contig", extrasamples=["unspecified"])
+
+    for path in (rgb_png, rgba_png, f4, planar, multipage):
+        probed = core.probe_file(path)["bands"]
+        loaded = len(core.load_bands([path]))
+        assert probed == loaded, f"{os.path.basename(path)}: probe says {probed}, load gives {loaded}"
 
 
 if __name__ == "__main__":

@@ -68,12 +68,16 @@ class DiagramApp(tk.Tk):
         self.geometry("1180x760")
         self.minsize(960, 600)
 
-        self.layers = [p for p in initial_layers if os.path.exists(p)]
+        self.layers = []  # per-band entries: {"path", "band", "label", "error"}
         self.result_image = None
         self.corners = []
         self._photo = None
+        self._press_index = None
+        self._press_y = 0
+        self._dragging = False
 
         self._build_ui()
+        self._add_paths(p for p in initial_layers if os.path.exists(p))
         self._refresh_layer_list()
 
     # ------------------------------------------------------------------ UI
@@ -95,6 +99,9 @@ class DiagramApp(tk.Tk):
 
         self.layer_list = tk.Listbox(layers, selectmode=tk.EXTENDED, width=34, height=8)
         self.layer_list.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 6))
+        self.layer_list.bind("<ButtonPress-1>", self._on_press)
+        self.layer_list.bind("<B1-Motion>", self._on_drag)
+        self.layer_list.bind("<ButtonRelease-1>", self._on_release)
         scrollbar = ttk.Scrollbar(layers, orient=tk.VERTICAL, command=self.layer_list.yview)
         self.layer_list.config(yscrollcommand=scrollbar.set)
         scrollbar.grid(row=0, column=1, rowspan=4, sticky="ns")
@@ -167,29 +174,59 @@ class DiagramApp(tk.Tk):
     def _set_status(self, text):
         self.status.config(text=text)
 
+    def _add_paths(self, paths):
+        """Expand each file into one layer entry per band, in file order."""
+        for path in paths:
+            try:
+                info = core.probe_file(path)
+            except Exception as exc:
+                # keep the file listed so the user sees why it is unusable
+                self.layers.append({"path": path, "band": 0, "label": None, "error": str(exc)})
+                self._set_status(f"{path}: {exc}")
+                continue
+            base = os.path.basename(path)
+            for band in range(info["bands"]):
+                label = base if info["bands"] == 1 else f"{base} — band {band + 1}"
+                self.layers.append({"path": path, "band": band, "label": label, "error": None})
+
     def _refresh_layer_list(self):
         self.layer_list.delete(0, tk.END)
-        for path in self.layers:
-            name = os.path.basename(path)
-            frames, error = self._probe(path)
-            if error is not None:
-                short = str(error).strip().replace("\n", " ")
+        for layer in self.layers:
+            if layer["error"] is not None:
+                short = layer["error"].strip().replace("\n", " ")
                 if len(short) > 60:
                     short = short[:57] + "..."
+                name = os.path.basename(layer["path"])
                 self.layer_list.insert(tk.END, f"{name}  (unreadable: {short})")
-                self._set_status(f"{path}: {error}")
             else:
-                suffix = f"  [{frames} frames]" if frames > 1 else ""
-                self.layer_list.insert(tk.END, name + suffix)
+                self.layer_list.insert(tk.END, layer["label"])
 
-    @staticmethod
-    def _probe(path):
-        """Return (frame_count, None) or (None, exception) for a layer file."""
-        try:
-            info = core.probe_file(path)
-            return info["frames"], None
-        except Exception as exc:  # reader errors are display-worthy, not fatal
-            return None, exc
+    # ------------------------------------------------------- drag reorder
+
+    def _on_press(self, event):
+        self._press_index = self.layer_list.nearest(event.y)
+        self._press_y = event.y
+        self._dragging = False
+
+    def _on_drag(self, event):
+        if self._press_index is None or not self.layers:
+            return
+        if not self._dragging:
+            if abs(event.y - self._press_y) < 5:
+                return
+            self._dragging = True
+        target = self.layer_list.nearest(event.y)
+        if target != self._press_index and 0 <= target < len(self.layers):
+            self.layers.insert(target, self.layers.pop(self._press_index))
+            self._press_index = target
+            self._refresh_layer_list()
+            self.layer_list.selection_clear(0, tk.END)
+            self.layer_list.selection_set(target)
+        return "break"  # keep default drag-select from fighting the reorder
+
+    def _on_release(self, event):
+        self._press_index = None
+        self._dragging = False
 
     def _selected_indices(self):
         return sorted(self.layer_list.curselection(), reverse=True)
@@ -199,7 +236,7 @@ class DiagramApp(tk.Tk):
     def _add_files(self):
         paths = filedialog.askopenfilenames(title="Add layer files", filetypes=FILETYPES)
         if paths:
-            self.layers.extend(paths)
+            self._add_paths(paths)
             self._refresh_layer_list()
 
     def _remove_selected(self):
@@ -222,7 +259,8 @@ class DiagramApp(tk.Tk):
             self.layer_list.selection_set(new)
 
     def _demo(self):
-        self.layers = _demo_files()
+        self.layers = []
+        self._add_paths(_demo_files())
         self._refresh_layer_list()
         self._set_status(f"Loaded demo stack ({len(self.layers)} bands)")
 
@@ -268,6 +306,11 @@ class DiagramApp(tk.Tk):
 
     def _render(self):
         try:
+            if not self.layers:
+                raise ValueError("add at least one layer file first")
+            for layer in self.layers:
+                if layer["error"] is not None:
+                    raise ValueError(f"{layer['error']}")
             size = self._pair(self.e_w, self.e_h, "band")
             canvas = self._pair(self.e_W, self.e_H, "canvas")
             z = self._opt_float(self.e_z, "z")
@@ -283,7 +326,20 @@ class DiagramApp(tk.Tk):
             if not 0 <= low < high <= 100:
                 raise ValueError("stretch percentiles must satisfy 0 <= low < high <= 100")
 
-            bands = core.load_bands(self.layers, size=size, low=low, high=high)
+            if size is None:
+                size = core.probe_file(self.layers[0]["path"])["size"]
+            file_bands = {}
+            for path in dict.fromkeys(layer["path"] for layer in self.layers):
+                file_bands[path] = core.load_bands([path], size=size, low=low, high=high)
+            bands = []
+            for layer in self.layers:
+                available = file_bands[layer["path"]]
+                if layer["band"] >= len(available):
+                    raise ValueError(
+                        f"{layer['path']} now provides only {len(available)} bands; "
+                        f"remove and re-add it"
+                    )
+                bands.append(available[layer["band"]])
             image, corners = core.render(
                 bands,
                 z=z,

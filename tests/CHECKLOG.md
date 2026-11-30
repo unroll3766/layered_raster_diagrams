@@ -1,0 +1,22 @@
+# Check log
+
+Short record of each unique verification run. Do not re-log identical repeats.
+
+- 2026-11-30: Core engine checks (load/split/stretch/resize, spacing errors and
+  values, diamond corners, alpha coverage, outline). `python test_core.py` —
+  9/9 passed (later 13/13 with new tests).
+- 2026-11-30: End-to-end render from real files (RGB TIFF + PNG, 4 bands
+  total) with corners and alpha statistics checked. Script run via
+  `PYTHONPATH=. python /tmp/e2e_check.py` — output 256x640 RGBA, corners exact.
+- 2026-11-30: GUI smoke test (build app, demo stack, render, save) —
+  `PYTHONPATH=. python /tmp/gui_smoke.py` — rendered 256x256, 5 layers.
+- 2026-11-30: 4-band float32 TIFF (GDAL-style, tifffile-written) loads and
+  renders through the GUI after adding the tifffile fallback.
+  `PYTHONPATH=. python /tmp/gui_float_check.py` — 4 bands, 0-255 stretched.
+- 2026-11-30: probe_file band counts match load_bands for RGB/RGBA PNG, 4-band
+  float32, planar float64, and 2x2-band multipage TIFFs. `python test_core.py`
+  (test_probe_band_count_matches_load_bands) — passed.
+- 2026-11-30: GUI per-band splitting (4-band TIFF -> 4 entries), removal of a
+  single band, drag reorder, and band-to-render order verified by pixel
+  brightness at each top layer's diamond center.
+  `python tests/test_gui_smoke.py` — passed.

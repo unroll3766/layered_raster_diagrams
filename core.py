@@ -103,15 +103,31 @@ def _pil_file_bands(path):
 
 
 def probe_file(path):
-    """Cheaply check which reader can open a file and how many frames it has.
+    """Cheaply inspect a file without loading pixel data.
 
-    Returns {"reader": ..., "frames": n} or raises the first reader's error.
-    Reads metadata only; no pixel data is loaded.
+    Returns {"reader": "pillow" | "tifffile", "frames": n, "bands": n,
+    "size": (width, height)}, or raises the first reader's error.
+    "bands" is the number of 2-D bands load_bands would produce for this
+    file (all channels of all pages, alpha channels excluded). Multi-page
+    files are only checked at metadata level; per-frame modes are assumed
+    to match the first frame.
     """
     try:
         img = Image.open(path)
         try:
-            return {"reader": "pillow", "frames": getattr(img, "n_frames", 1)}
+            frames = getattr(img, "n_frames", 1)
+            if img.mode == "P":
+                per_frame = 4 if "transparency" in img.info else 3
+            elif img.mode in _ALPHA_MODES:
+                per_frame = max(len(img.getbands()) - 1, 0)
+            else:
+                per_frame = len(img.getbands())
+            return {
+                "reader": "pillow",
+                "frames": frames,
+                "bands": frames * per_frame,
+                "size": img.size,
+            }
         finally:
             img.close()
     except Exception as pil_exc:
@@ -121,7 +137,24 @@ def probe_file(path):
             raise pil_exc
         try:
             with tifffile.TiffFile(path) as tif:
-                return {"reader": "tifffile", "frames": len(tif.pages)}
+                bands = 0
+                size = None
+                for series in tif.series:
+                    axes = (series.axes or "YX").upper()
+                    if "Y" in axes and "X" in axes:
+                        shape = series.shape
+                        rest = [shape[i] for i, a in enumerate(axes) if a not in ("Y", "X")]
+                        bands += int(np.prod(rest)) if rest else 1
+                        if size is None:
+                            size = (int(shape[axes.index("X")]), int(shape[axes.index("Y")]))
+                if size is None:
+                    raise pil_exc
+                return {
+                    "reader": "tifffile",
+                    "frames": len(tif.pages),
+                    "bands": bands,
+                    "size": size,
+                }
         except Exception:
             raise pil_exc
 
