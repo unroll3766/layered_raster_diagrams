@@ -14,6 +14,7 @@ Dependencies: numpy, Pillow (tkinter is part of the Python distribution).
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 from fractions import Fraction
@@ -66,7 +67,7 @@ class DiagramApp(tk.Tk):
         super().__init__()
         self.title("Layered Raster Diagrams")
         self.geometry("1180x760")
-        self.minsize(960, 600)
+        self.minsize(860, 520)
 
         self.layers = []  # per-band entries: {"path", "band", "label", "error"}
         self.result_image = None
@@ -97,24 +98,33 @@ class DiagramApp(tk.Tk):
         layers.rowconfigure(0, weight=1)
         left.rowconfigure(0, weight=1)
 
-        self.layer_list = tk.Listbox(layers, selectmode=tk.EXTENDED, width=34, height=8)
-        self.layer_list.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 6))
+        self.layer_list = tk.Listbox(layers, selectmode=tk.EXTENDED, width=34, height=6)
+        self.layer_list.grid(row=0, column=0, columnspan=4, sticky="nsew")
         self.layer_list.bind("<ButtonPress-1>", self._on_press)
         self.layer_list.bind("<B1-Motion>", self._on_drag)
         self.layer_list.bind("<ButtonRelease-1>", self._on_release)
         scrollbar = ttk.Scrollbar(layers, orient=tk.VERTICAL, command=self.layer_list.yview)
         self.layer_list.config(yscrollcommand=scrollbar.set)
-        scrollbar.grid(row=0, column=1, rowspan=4, sticky="ns")
+        scrollbar.grid(row=0, column=4, sticky="ns")
+        for col in range(4):
+            layers.columnconfigure(col, weight=1, uniform="layerbtn")
 
-        ttk.Button(layers, text="Add files…", command=self._add_files).grid(row=0, column=2, sticky="ew")
-        ttk.Button(layers, text="Remove", command=self._remove_selected).grid(row=1, column=2, sticky="ew")
-        ttk.Button(layers, text="Move up", command=lambda: self._move_selected(-1)).grid(row=2, column=2, sticky="ew")
-        ttk.Button(layers, text="Move down", command=lambda: self._move_selected(1)).grid(row=3, column=2, sticky="ew")
-        ttk.Button(layers, text="Demo stack", command=self._demo).grid(row=4, column=2, sticky="ew", pady=(6, 0))
+        ttk.Button(layers, text="Add files…", command=self._add_files).grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        ttk.Button(layers, text="Remove", command=self._remove_selected).grid(
+            row=1, column=2, sticky="ew", pady=(6, 0))
+        ttk.Button(layers, text="Demo stack", command=self._demo).grid(
+            row=1, column=3, sticky="ew", pady=(6, 0))
+        ttk.Button(layers, text="Move ↑", command=lambda: self._move_selected(-1)).grid(
+            row=2, column=0, sticky="ew", pady=(6, 0))
+        ttk.Button(layers, text="Move ↓", command=lambda: self._move_selected(1)).grid(
+            row=2, column=1, sticky="ew", pady=(6, 0))
+        ttk.Button(layers, text="Apply to selected", command=self._apply_layer_style).grid(
+            row=2, column=2, columnspan=2, sticky="ew", pady=(6, 0))
 
         # per-layer style: applied to the currently selected entries
         style = ttk.Frame(layers)
-        style.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        style.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         ttk.Label(style, text="Ramp:").pack(side="left")
         self.ramp_var = tk.StringVar(value="gray")
         ttk.Combobox(
@@ -125,43 +135,46 @@ class DiagramApp(tk.Tk):
         self.opacity_var = tk.StringVar(value="100")
         ttk.Spinbox(
             style, from_=0, to=100, increment=5, textvariable=self.opacity_var, width=5
-        ).pack(side="left", padx=(2, 8))
-        ttk.Button(style, text="Apply to selected", command=self._apply_layer_style).pack(side="left")
+        ).pack(side="left", padx=(2, 0))
 
         # -- parameters --------------------------------------------------
-        def entry(parent, row, label, width=9, default=""):
-            ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=1)
+        def entry(parent, row, col, label, width=9, default=""):
+            ttk.Label(parent, text=label).grid(row=row, column=col, sticky="w", pady=1)
             var = tk.StringVar(value=default)
-            ttk.Entry(parent, textvariable=var, width=width).grid(row=row, column=1, sticky="e", pady=1)
+            ttk.Entry(parent, textvariable=var, width=width).grid(
+                row=row, column=col + 1, sticky="e", pady=1)
             return var
 
         geo = ttk.LabelFrame(left, text="Geometry", padding=6)
         geo.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-        self.e_z = entry(geo, 0, "Gap z (px):", default="24")
-        self.e_d = entry(geo, 1, "Layer height d (px):")
-        self.e_ml = entry(geo, 2, "mid_left:", default="1/3")
-        self.e_mr = entry(geo, 3, "mid_right:", default="2/3")
+        self.e_z = entry(geo, 0, 0, "Gap z (px):", default="24")
+        self.e_d = entry(geo, 0, 2, "Layer height d:")
+        self.e_ml = entry(geo, 1, 0, "mid_left:", default="1/3")
+        self.e_mr = entry(geo, 1, 2, "mid_right:", default="2/3")
 
-        sizes = ttk.LabelFrame(left, text="Sizes (blank = default)", padding=6)
+        sizes = ttk.LabelFrame(left, text="Sizes (blank = default, e.g. 512x512)", padding=6)
         sizes.grid(row=2, column=0, sticky="ew", pady=8)
-        self.e_w = entry(sizes, 0, "Band width w:")
-        self.e_h = entry(sizes, 1, "Band height h:")
-        self.e_W = entry(sizes, 2, "Canvas width W:")
-        self.e_H = entry(sizes, 3, "Canvas height H:")
+        self.e_size = entry(sizes, 0, 0, "Band w×h:")
+        self.e_canvas = entry(sizes, 0, 2, "Canvas W×H:")
 
         disp = ttk.LabelFrame(left, text="Display", padding=6)
         disp.grid(row=3, column=0, sticky="ew")
-        self.e_low = entry(disp, 0, "Stretch low (%):", default="2")
-        self.e_high = entry(disp, 1, "Stretch high (%):", default="98")
+        self.e_low = entry(disp, 0, 0, "Stretch %:", default="2")
+        self.e_high = entry(disp, 0, 2, "to:", default="98")
+        self.e_nd = entry(disp, 1, 0, "No-data:")
         self.outline_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(disp, text="Outline diamonds", variable=self.outline_var).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(4, 0)
+            row=1, column=2, columnspan=2, sticky="w", pady=(4, 0)
         )
 
-        self.render_btn = ttk.Button(left, text="Render", command=self._render)
-        self.render_btn.grid(row=4, column=0, sticky="ew", pady=(10, 2))
-        self.save_btn = ttk.Button(left, text="Save PNG…", command=self._save, state=tk.DISABLED)
-        self.save_btn.grid(row=5, column=0, sticky="ew")
+        buttons = ttk.Frame(left)
+        buttons.grid(row=4, column=0, sticky="ew", pady=(10, 2))
+        buttons.columnconfigure(0, weight=1)
+        buttons.columnconfigure(1, weight=1)
+        self.render_btn = ttk.Button(buttons, text="Render", command=self._render)
+        self.render_btn.grid(row=0, column=0, sticky="ew")
+        self.save_btn = ttk.Button(buttons, text="Save PNG…", command=self._save, state=tk.DISABLED)
+        self.save_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         # -- preview -----------------------------------------------------
         right = ttk.Frame(self, padding=(0, 8, 8, 8))
@@ -346,11 +359,18 @@ class DiagramApp(tk.Tk):
         except ValueError:
             raise ValueError(f"{name} must be a number or fraction like 1/3, got {text!r}")
 
-    def _pair(self, var_a, var_b, name):
-        a, b = self._opt_int(var_a, name + " width"), self._opt_int(var_b, name + " height")
-        if (a is None) != (b is None):
-            raise ValueError(f"give both {name} width and height, or neither")
-        return None if a is None else (a, b)
+    def _opt_size(self, var, name):
+        """Parse a WIDTHxHEIGHT entry (x, ×, comma, star, or space separated)."""
+        text = var.get().strip().lower().replace("×", "x")
+        if not text:
+            return None
+        parts = re.split(r"[x,\s*]+", text)
+        if len(parts) != 2 or not all(p.isdigit() for p in parts):
+            raise ValueError(f"{name} must look like WIDTHxHEIGHT, got {text!r}")
+        w, h = int(parts[0]), int(parts[1])
+        if w < 2 or h < 2:
+            raise ValueError(f"{name} must be at least 2x2")
+        return (w, h)
 
     # ------------------------------------------------------- render / save
 
@@ -361,8 +381,8 @@ class DiagramApp(tk.Tk):
             for layer in self.layers:
                 if layer["error"] is not None:
                     raise ValueError(f"{layer['error']}")
-            size = self._pair(self.e_w, self.e_h, "band")
-            canvas = self._pair(self.e_W, self.e_H, "canvas")
+            size = self._opt_size(self.e_size, "band size")
+            canvas = self._opt_size(self.e_canvas, "canvas size")
             z = self._opt_float(self.e_z, "z")
             if z is None:
                 raise ValueError("gap z is required")
@@ -375,12 +395,15 @@ class DiagramApp(tk.Tk):
             high = self._opt_float(self.e_high, "stretch high") or 98.0
             if not 0 <= low < high <= 100:
                 raise ValueError("stretch percentiles must satisfy 0 <= low < high <= 100")
+            nodata = self._opt_float(self.e_nd, "no-data value")
 
             if size is None:
                 size = core.probe_file(self.layers[0]["path"])["size"]
             file_bands = {}
             for path in dict.fromkeys(layer["path"] for layer in self.layers):
-                file_bands[path] = core.load_bands([path], size=size, low=low, high=high)
+                file_bands[path] = core.load_bands(
+                    [path], size=size, low=low, high=high, nodata=nodata
+                )
             bands = []
             for layer in self.layers:
                 available = file_bands[layer["path"]]

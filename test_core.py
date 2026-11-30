@@ -313,6 +313,48 @@ def test_render_multilayer_styles():
     assert np.all(np.abs(px[:3].astype(int) - expected.astype(int)) <= 2), (px, expected)
 
 
+def test_nodata_masking():
+    """No-data pixels: excluded from the stretch, transparent in the render."""
+    raw = np.zeros((48, 64), np.float32)
+    raw[:, 16:] = np.tile(np.linspace(100.0, 1000.0, 48), (48, 1))
+
+    bands = core.load_bands([raw], nodata=0.0)
+    assert isinstance(bands[0], np.ma.MaskedArray)
+    mask = np.ma.getmaskarray(bands[0])
+    assert mask[:, :16].all() and not mask[:, 16:].any()
+    # percentiles come from valid pixels only: the smallest valid value -> 0
+    assert bands[0][:, 16:].min() == 0
+    # without nodata the zeros drag the low percentile down: same pixel is mid-gray
+    plain = core.load_bands([raw])[0]
+    assert not isinstance(plain, np.ma.MaskedArray)
+    assert plain[:, 16].min() > 10
+
+    # masked pixels render transparent, valid ones opaque
+    image, _ = core.render(bands, z=10, canvas_size=(64, 48))
+    a = np.asarray(image)[..., 3]
+    assert a[24, 8] <= 8, "no-data region must be transparent"
+    assert a[24, 32] == 255, "valid region must be opaque"
+
+    # the mask survives resizing (nearest neighbor keeps the boundary crisp)
+    bands = core.load_bands([raw], size=(32, 24), nodata=0.0)
+    assert bands[0].shape == (24, 32)
+    mask = np.ma.getmaskarray(bands[0])
+    assert mask[:, :8].all() and not mask[:, 8:].any()
+
+
+def test_nan_pixels_are_nodata():
+    """NaN/inf pixels are always treated as no-data, even without nodata."""
+    raw = np.linspace(1.0, 255.0, 48 * 64).reshape(48, 64).astype(np.float32)
+    raw[:, :16] = np.nan
+    bands = core.load_bands([raw])
+    assert isinstance(bands[0], np.ma.MaskedArray)
+    mask = np.ma.getmaskarray(bands[0])
+    assert mask[:, :16].all() and not mask[:, 16:].any()
+    image, _ = core.render(bands, z=10, canvas_size=(64, 48))
+    a = np.asarray(image)[..., 3]
+    assert a[24, 8] <= 8 and a[24, 32] == 255
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -190,11 +190,21 @@ def _input_bands(obj):
 
 
 def _stretch(band: np.ndarray, low: float, high: float) -> np.ndarray:
-    """Stretch a band to 0-255 using the low-high percentile range."""
-    lo, hi = np.percentile(band, (low, high))
+    """Stretch a band to 0-255 using the low-high percentile range.
+
+    For masked arrays the percentiles come from valid pixels only; masked
+    pixels come out as 0 (their transparency is carried by the mask).
+    """
+    if isinstance(band, np.ma.MaskedArray):
+        valid, filled = band.compressed(), band.filled(0)
+    else:
+        valid, filled = band, band
+    if valid.size == 0:
+        return np.zeros(filled.shape, np.uint8)
+    lo, hi = np.percentile(valid, (low, high))
     if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
-        return np.zeros(band.shape, np.uint8)
-    scaled = np.clip((band - lo) / (hi - lo), 0.0, 1.0)
+        return np.zeros(filled.shape, np.uint8)
+    scaled = np.clip((filled - lo) / (hi - lo), 0.0, 1.0)
     return (scaled * 255.0).astype(np.uint8)
 
 
@@ -203,6 +213,7 @@ def load_bands(
     size: Optional[tuple] = None,
     low: float = 2.0,
     high: float = 98.0,
+    nodata: Optional[float] = None,
 ) -> list:
     """Split inputs into individual stretched, resized 2-D uint8 bands.
 
@@ -210,27 +221,44 @@ def load_bands(
              (multiband inputs contribute one band per channel, in order)
     size   : (w, h) every band is resized to; defaults to the first band's size
     low, high : percentile range used for the display stretch
+    nodata : pixels equal to this value are excluded from the stretch and
+             rendered transparent; NaN/inf pixels are always treated as
+             no-data. Bands containing invalid pixels are returned as numpy
+             masked arrays.
     """
     if not inputs:
         raise ValueError("no input layers given")
-    stretched = []
+    stretched = []  # (uint8 color, invalid mask or None)
     for obj in inputs:
         for raw in _input_bands(obj):
-            stretched.append(_stretch(raw, low, high))
+            valid = np.isfinite(raw)
+            if nodata is not None:
+                valid = valid & (raw != nodata)
+            if valid.all():
+                stretched.append((_stretch(raw, low, high), None))
+            else:
+                invalid = ~valid
+                stretched.append((_stretch(np.ma.MaskedArray(raw, invalid), low, high), invalid))
     if not stretched:
         raise ValueError("inputs contained no bands")
     if size is None:
-        h, w = stretched[0].shape
+        h, w = stretched[0][0].shape
         size = (w, h)
     w, h = int(size[0]), int(size[1])
     if w < 2 or h < 2:
         raise ValueError(f"band size too small: {size}")
     out = []
-    for band in stretched:
-        if band.shape == (h, w):
-            out.append(band)
+    for color, invalid in stretched:
+        if color.shape != (h, w):
+            color = np.asarray(Image.fromarray(color).resize((w, h), Image.BILINEAR))
+            if invalid is not None:
+                # nearest-neighbor resize keeps the no-data boundary crisp
+                mask_img = Image.fromarray((~invalid).astype(np.uint8) * 255)
+                invalid = np.asarray(mask_img.resize((w, h), Image.NEAREST)) <= 127
+        if invalid is None:
+            out.append(color)
         else:
-            out.append(np.asarray(Image.fromarray(band).resize((w, h), Image.BILINEAR)))
+            out.append(np.ma.MaskedArray(color, invalid))
     return out
 
 
@@ -340,6 +368,11 @@ def _warp_band(band, corners, canvas_w, canvas_h):
     diamond edges come out antialiased. Fully transparent outside the diamond.
     """
     h, w = band.shape
+    if isinstance(band, np.ma.MaskedArray):
+        valid01 = (~np.ma.getmaskarray(band)).astype(np.float32)
+        band = np.asarray(band.filled(0))
+    else:
+        valid01 = None
     dst = (corners["top"], corners["right"], corners["bottom"], corners["left"])
     src = ((0.0, 0.0), (float(w), 0.0), (float(w), float(h)), (0.0, float(h)))
     a, b, c, d_, e, f, g, k = _homography(dst, src)
@@ -367,17 +400,23 @@ def _warp_band(band, corners, canvas_w, canvas_h):
     iy = np.minimum(np.floor(SYc).astype(np.intp), h - 2)
     fx = SXc - ix
     fy = SYc - iy
-    color = (
-        band[iy, ix] * (1 - fx) * (1 - fy)
-        + band[iy, ix + 1] * fx * (1 - fy)
-        + band[iy + 1, ix] * (1 - fx) * fy
-        + band[iy + 1, ix + 1] * fx * fy
-    )
+
+    def bilinear(arr):
+        return (
+            arr[iy, ix] * (1 - fx) * (1 - fy)
+            + arr[iy, ix + 1] * fx * (1 - fy)
+            + arr[iy + 1, ix] * (1 - fx) * fy
+            + arr[iy + 1, ix + 1] * fx * fy
+        )
+
+    color = bilinear(band)
 
     # coverage: fraction of the pixel footprint inside the source rectangle
     cov_x = np.clip(np.minimum(SX + 0.5, w) - np.maximum(SX - 0.5, 0.0), 0.0, 1.0)
     cov_y = np.clip(np.minimum(SY + 0.5, h) - np.maximum(SY - 0.5, 0.0), 0.0, 1.0)
     alpha = cov_x * cov_y * 255.0
+    if valid01 is not None:  # no-data pixels stay fully transparent
+        alpha = alpha * bilinear(valid01)
 
     region = np.empty((Xf.size, 4), np.uint8)
     region[:, 0] = region[:, 1] = region[:, 2] = np.clip(np.round(color), 0, 255)

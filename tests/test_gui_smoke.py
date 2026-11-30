@@ -111,8 +111,25 @@ def main():
     r2, c2 = layer_center(app.result_image, app.corners[1])
     assert arr[r2, c2, 3] == 255, arr[r2, c2]
 
+    # no-data filtering: band 0's constant value (5) turns that layer transparent
+    app.e_nd.set("5")
+    app._render()
+    arr = np.asarray(app.result_image)
+    r1, c1 = layer_center(app.result_image, app.corners[1])
+    assert arr[r1, c1, 3] == 0, f"band 0 should be fully no-data, got {arr[r1, c1]}"
+    r0, c0 = layer_center(app.result_image, app.corners[0])
+    # the gradient layer keeps its 50%-opacity style: alpha unchanged at 128
+    assert arr[r0, c0, 3] == 128, f"gradient layer must keep its 50% alpha, got {arr[r0, c0]}"
+
+    # w×h size entries parse and drive the render
+    app.e_nd.set("")
+    app.e_size.set("100x80")
+    app._render()
+    assert app.result_image.size == (100, 80), app.result_image.size
+
     app.destroy()
-    print("GUI per-band layer test OK: 4 bands expanded, removed, dragged, styled, rendered")
+    print("GUI per-band layer test OK: expanded, removed, dragged, styled, "
+          "no-data filtered, sizes parsed, rendered")
 
 
 if __name__ == "__main__":

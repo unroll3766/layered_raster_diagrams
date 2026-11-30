@@ -26,3 +26,11 @@ Short record of each unique verification run. Do not re-log identical repeats.
   `python test_core.py` (17/17) — passed. Also GUI "Apply to selected" style
   flow with hot ramp at 50% opacity, center alpha 128, other layers opaque.
   `python tests/test_gui_smoke.py` — passed.
+- 2026-11-30: No-data filtering and compact GUI layout. nodata=0 band: mask
+  correct, stretch percentiles from valid pixels only (min valid == 0 vs >10
+  without nodata), no-data region transparent in render, mask survives
+  nearest-neighbor resize; NaN pixels masked even without nodata.
+  `python test_core.py` (19/19) — passed. GUI: no-data field turns a
+  constant-value band fully transparent, gradient layer keeps its 50% alpha,
+  "100x80" size entry drives render size. `python tests/test_gui_smoke.py` —
+  passed.
