@@ -20,3 +20,9 @@ Short record of each unique verification run. Do not re-log identical repeats.
   single band, drag reorder, and band-to-render order verified by pixel
   brightness at each top layer's diamond center.
   `python tests/test_gui_smoke.py` — passed.
+- 2026-11-30: Color ramps and per-layer opacity. ramp_lut endpoints/identity,
+  hot ramp at a plateau-band diamond center vs LUT, 50%/0% opacity alpha,
+  per-layer ramp+opacity in a 2-layer render, and length/range validation.
+  `python test_core.py` (17/17) — passed. Also GUI "Apply to selected" style
+  flow with hot ramp at 50% opacity, center alpha 128, other layers opaque.
+  `python tests/test_gui_smoke.py` — passed.

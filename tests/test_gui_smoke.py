@@ -14,6 +14,7 @@ import tifffile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import core  # noqa: E402
 import app as appmod  # noqa: E402
 
 # band contents: constant bands stretch to black, the gradient renders bright
@@ -86,8 +87,32 @@ def main():
     px = np.asarray(app.result_image)[row, col]
     assert px[3] == 255 and px[:3].mean() > 100, f"gradient band should render bright, got {px}"
 
+    # apply a color ramp + opacity to the selected (top) layer; use a gap
+    # big enough that the layers do not overlap, so the top layer floats
+    # over the transparent canvas
+    app.layer_list.selection_clear(0, "end")
+    app.layer_list.selection_set(0)
+    app.ramp_var.set("hot")
+    app.opacity_var.set("50")
+    app._apply_layer_style()
+    assert app.layers[0]["ramp"] == "hot" and app.layers[0]["opacity"] == 0.5
+    assert "hot" in app.layer_list.get(0) and "50%" in app.layer_list.get(0)
+    app.e_z.set("30")  # z=30 > d=20: no overlap between the three layers
+    app._render()
+    arr = np.asarray(app.result_image)
+    row, col = layer_center(app.result_image, app.corners[0])
+    px = arr[row, col]
+    # gradient center ~128: hot ramp => pure red-yellow mix, no blue; gray
+    # (the default) would give equal channels. Exact green shifts a little
+    # with the subpixel sampling position, so bound it loosely.
+    assert abs(int(px[3]) - 128) <= 2, f"half-opacity center alpha, got {px}"
+    assert px[0] == 255 and px[2] == 0 and 120 <= px[1] <= 180, px
+    # the other layers keep full opacity
+    r2, c2 = layer_center(app.result_image, app.corners[1])
+    assert arr[r2, c2, 3] == 255, arr[r2, c2]
+
     app.destroy()
-    print("GUI per-band layer test OK: 4 bands expanded, removed, dragged, rendered")
+    print("GUI per-band layer test OK: 4 bands expanded, removed, dragged, styled, rendered")
 
 
 if __name__ == "__main__":

@@ -20,10 +20,12 @@ from PIL import Image, ImageDraw
 
 __all__ = [
     "LayerStackError",
+    "RAMPS",
     "load_bands",
     "compute_spacing",
     "layer_corners",
     "probe_file",
+    "ramp_lut",
     "render",
 ]
 
@@ -300,6 +302,34 @@ def _homography(dst, src):
 
 
 # --------------------------------------------------------------------------
+# COLOR RAMPS
+# --------------------------------------------------------------------------
+
+# Each ramp is a list of RGB stops, from the band's darkest to brightest
+# stretched value. Bands are grayscale; a ramp maps them to display colors.
+RAMPS = {
+    "gray": ((0, 0, 0), (255, 255, 255)),
+    "hot": ((0, 0, 0), (255, 0, 0), (255, 255, 0), (255, 255, 255)),
+    "cool": ((10, 10, 80), (60, 120, 255), (220, 240, 255)),
+    "viridis": ((68, 1, 84), (59, 82, 139), (33, 145, 140), (94, 201, 98), (253, 231, 37)),
+    "green": ((0, 20, 10), (40, 180, 90), (235, 255, 240)),
+    "red": ((30, 0, 0), (230, 30, 30), (255, 235, 235)),
+}
+
+
+def ramp_lut(name: str = "gray") -> np.ndarray:
+    """Build a 256-entry RGB lookup table for a named color ramp."""
+    try:
+        stops = np.asarray(RAMPS[name], np.float64)
+    except KeyError:
+        raise ValueError(f"unknown color ramp {name!r}; available: {', '.join(RAMPS)}")
+    t = np.linspace(0.0, 1.0, 256)
+    pos = np.linspace(0.0, 1.0, len(stops))
+    lut = np.stack([np.interp(t, pos, stops[:, c]) for c in range(3)], axis=1)
+    return np.clip(np.round(lut), 0, 255).astype(np.uint8)
+
+
+# --------------------------------------------------------------------------
 # 4. RENDER
 # --------------------------------------------------------------------------
 
@@ -364,6 +394,8 @@ def render(
     mid_right: float = 2 / 3,
     outline: bool = False,
     outline_color: tuple = (0, 0, 0),
+    ramps: Optional[Sequence] = None,
+    opacities: Optional[Sequence] = None,
 ):
     """Render the layered diagram.
 
@@ -373,6 +405,10 @@ def render(
     canvas_size : (W, H) of the output; defaults to the bands' size
     mid_left, mid_right : x-positions of the diamond's bottom / top corners,
                           as fractions of W
+    ramps       : one color-ramp name per layer (see RAMPS); None = all gray
+    opacities   : one value in [0, 1] per layer; None = all opaque. Layer
+                  alpha (including the antialiased edge) is scaled by it.
+                  Outlines are drawn afterwards and stay fully opaque.
 
     Returns (PIL RGBA image, list of per-layer corner dicts).
     """
@@ -386,6 +422,11 @@ def render(
         raise ValueError(f"canvas size too small: {canvas_size}")
 
     n = len(bands)
+    if ramps is not None and len(ramps) != n:
+        raise ValueError(f"ramps needs one entry per layer ({n}), got {len(ramps)}")
+    if opacities is not None and len(opacities) != n:
+        raise ValueError(f"opacities needs one entry per layer ({n}), got {len(opacities)}")
+
     spacing, d = compute_spacing(n, H, z, d)
     corners = [layer_corners(i, spacing, d, W, mid_left, mid_right) for i in range(n)]
 
@@ -395,6 +436,14 @@ def render(
         if res is None:
             continue
         x0, y0, x1, y1, region = res
+
+        lut = ramp_lut(ramps[i] if ramps is not None else "gray")
+        region[..., :3] = lut[region[..., 0]]
+        if opacities is not None:
+            opacity = float(opacities[i])
+            if not 0.0 <= opacity <= 1.0:
+                raise ValueError(f"opacity for layer {i} must be in [0, 1], got {opacity}")
+            region[..., 3] = np.round(region[..., 3].astype(np.float32) * opacity).astype(np.uint8)
 
         if outline:
             im = Image.fromarray(region)

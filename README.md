@@ -29,6 +29,10 @@ Install with `pip install tifffile` if you load geospatial TIFFs.
   `(W, H)` (default: same as band size).
 - **Display**: percentile stretch limits (default 2-98) and an optional
   diamond outline.
+- **Per-layer style**: select layer entries, pick a color ramp (gray, hot,
+  cool, viridis, green, red) and an opacity percentage, then "Apply to
+  selected". Styled entries show a `[ramp, opacity]` suffix in the list;
+  new entries default to gray at 100%.
 - The preview shows the RGBA result; layer diamond corners are listed below
   it for placing labels. **Save PNG** writes the rendered image.
 - **Demo stack** generates five synthetic bands to try without data.
@@ -39,9 +43,14 @@ Install with `pip install tifffile` if you load geospatial TIFFs.
 import core
 
 bands = core.load_bands(["a.tif", "b.png"], size=(512, 512))  # or numpy arrays
-image, corners = core.render(bands, z=20, mid_left=1/3, mid_right=2/3)
+image, corners = core.render(bands, z=20, mid_left=1/3, mid_right=2/3,
+                             ramps=["hot", "viridis"], opacities=[1.0, 0.5])
 image.save("diagram.png")
 ```
+
+`ramps` and `opacities` are optional per-layer lists (one entry per band,
+`None` for all-gray / fully opaque). Ramps are defined in `core.RAMPS`;
+`core.ramp_lut(name)` returns the 256-entry RGB lookup table.
 
 ## Tests
 

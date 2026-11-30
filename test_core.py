@@ -228,6 +228,91 @@ def test_probe_band_count_matches_load_bands():
         assert probed == loaded, f"{os.path.basename(path)}: probe says {probed}, load gives {loaded}"
 
 
+def test_ramp_lut():
+    lut = core.ramp_lut("gray")
+    assert lut.shape == (256, 3) and lut.dtype == np.uint8
+    assert (lut[:, 0] == np.arange(256)).all(), "gray ramp must be the identity"
+    hot = core.ramp_lut("hot")
+    assert tuple(hot[0]) == (0, 0, 0) and tuple(hot[255]) == (255, 255, 255)
+    assert (np.diff(hot[:, 0].astype(int)) >= 0).all(), "hot red channel must not decrease"
+    try:
+        core.ramp_lut("nope")
+        raise AssertionError("expected ValueError for unknown ramp")
+    except ValueError:
+        pass
+
+
+def _plateau_band(w=64, h=48):
+    """Band of 0 / 128 / 255 columns; 2-98 stretch keeps values, so the
+    whole center third is exactly 128 regardless of subpixel sampling."""
+    band = np.zeros((h, w), np.float64)
+    band[:, w // 3 : 2 * w // 3] = 128.0
+    band[:, 2 * w // 3 :] = 255.0
+    return core._stretch(band, 2, 98)
+
+
+def test_render_color_ramp():
+    band = _plateau_band()
+    image, _ = core.render([band], z=10, canvas_size=(64, 48), ramps=["hot"])
+    arr = np.asarray(image)
+    # the diamond center lies on the plateau, so the color is exactly hot(128)
+    got = arr[24, 32]
+    expected = core.ramp_lut("hot")[128]
+    assert got[3] == 255, got
+    assert np.all(np.abs(got[:3].astype(int) - expected.astype(int)) <= 2), (got, expected)
+    # a constant-high band must map to the ramp's bright end, not white
+    bright = np.full((48, 64), 220, np.uint8)
+    image, _ = core.render([bright], z=10, canvas_size=(64, 48), ramps=["hot"])
+    got = np.asarray(image)[24, 32]
+    assert np.all(np.abs(got[:3].astype(int) - core.ramp_lut("hot")[220].astype(int)) <= 2), got
+
+
+def test_render_opacity():
+    band = _plateau_band()
+    image, _ = core.render([band], z=10, canvas_size=(64, 48), opacities=[0.5])
+    arr = np.asarray(image)
+    assert arr[24, 32, 3] in (127, 128), arr[24, 32]
+
+    image, _ = core.render([band], z=10, canvas_size=(64, 48), opacities=[0.0])
+    assert np.asarray(image)[..., 3].max() == 0, "a 0-opacity layer must vanish"
+
+    try:
+        core.render([band, band], z=10, canvas_size=(64, 48), opacities=[1.0])
+        raise AssertionError("expected ValueError for wrong opacities length")
+    except ValueError:
+        pass
+    try:
+        core.render([band], z=10, canvas_size=(64, 48), opacities=[1.5])
+        raise AssertionError("expected ValueError for out-of-range opacity")
+    except ValueError:
+        pass
+    try:
+        core.render([band, band], z=10, canvas_size=(64, 48), ramps=["hot"])
+        raise AssertionError("expected ValueError for wrong ramps length")
+    except ValueError:
+        pass
+
+
+def test_render_multilayer_styles():
+    """Each layer keeps its own ramp and opacity in a multi-layer render."""
+    top = _plateau_band()
+    bottom = np.full((48, 64), 220, np.uint8)  # constant: hot ramp -> bright orange
+    image, _ = core.render(
+        [top, bottom], z=10, canvas_size=(64, 48),
+        ramps=["gray", "hot"], opacities=[1.0, 0.25],
+    )
+    arr = np.asarray(image)
+    # top layer center (row 19, col 32): opaque gray, exactly 128
+    px = arr[19, 32]
+    assert px[3] == 255, px
+    assert np.all(np.abs(px[:3].astype(int) - 128) <= 2), px
+    # a point only inside the bottom layer (row 40, col 24): hot color at 25% alpha
+    px = arr[40, 24]
+    expected = core.ramp_lut("hot")[220]
+    assert abs(int(px[3]) - 64) <= 1, px
+    assert np.all(np.abs(px[:3].astype(int) - expected.astype(int)) <= 2), (px, expected)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

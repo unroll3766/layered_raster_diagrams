@@ -112,6 +112,22 @@ class DiagramApp(tk.Tk):
         ttk.Button(layers, text="Move down", command=lambda: self._move_selected(1)).grid(row=3, column=2, sticky="ew")
         ttk.Button(layers, text="Demo stack", command=self._demo).grid(row=4, column=2, sticky="ew", pady=(6, 0))
 
+        # per-layer style: applied to the currently selected entries
+        style = ttk.Frame(layers)
+        style.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        ttk.Label(style, text="Ramp:").pack(side="left")
+        self.ramp_var = tk.StringVar(value="gray")
+        ttk.Combobox(
+            style, textvariable=self.ramp_var, values=list(core.RAMPS),
+            state="readonly", width=10,
+        ).pack(side="left", padx=(2, 8))
+        ttk.Label(style, text="Opacity %:").pack(side="left")
+        self.opacity_var = tk.StringVar(value="100")
+        ttk.Spinbox(
+            style, from_=0, to=100, increment=5, textvariable=self.opacity_var, width=5
+        ).pack(side="left", padx=(2, 8))
+        ttk.Button(style, text="Apply to selected", command=self._apply_layer_style).pack(side="left")
+
         # -- parameters --------------------------------------------------
         def entry(parent, row, label, width=9, default=""):
             ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=1)
@@ -187,7 +203,10 @@ class DiagramApp(tk.Tk):
             base = os.path.basename(path)
             for band in range(info["bands"]):
                 label = base if info["bands"] == 1 else f"{base} — band {band + 1}"
-                self.layers.append({"path": path, "band": band, "label": label, "error": None})
+                self.layers.append(
+                    {"path": path, "band": band, "label": label, "error": None,
+                     "ramp": "gray", "opacity": 1.0}
+                )
 
     def _refresh_layer_list(self):
         self.layer_list.delete(0, tk.END)
@@ -199,7 +218,38 @@ class DiagramApp(tk.Tk):
                 name = os.path.basename(layer["path"])
                 self.layer_list.insert(tk.END, f"{name}  (unreadable: {short})")
             else:
-                self.layer_list.insert(tk.END, layer["label"])
+                extras = []
+                if layer.get("ramp", "gray") != "gray":
+                    extras.append(layer["ramp"])
+                if layer.get("opacity", 1.0) != 1.0:
+                    extras.append(f"{layer['opacity'] * 100:g}%")
+                line = layer["label"] + (f"  [{', '.join(extras)}]" if extras else "")
+                self.layer_list.insert(tk.END, line)
+
+    def _apply_layer_style(self):
+        selected = self.layer_list.curselection()
+        if not selected:
+            self._set_status("select layer entries first, then apply the style")
+            return
+        ramp = self.ramp_var.get()
+        if ramp not in core.RAMPS:
+            self._set_status(f"unknown ramp {ramp!r}")
+            return
+        try:
+            percent = float(self.opacity_var.get())
+        except ValueError:
+            self._set_status(f"opacity must be a number, got {self.opacity_var.get()!r}")
+            return
+        if not 0 <= percent <= 100:
+            self._set_status("opacity must be between 0 and 100 %")
+            return
+        for idx in selected:
+            self.layers[idx]["ramp"] = ramp
+            self.layers[idx]["opacity"] = percent / 100.0
+        self._refresh_layer_list()
+        for idx in selected:  # restore selection (refresh clears it)
+            self.layer_list.selection_set(idx)
+        self._set_status(f"Applied ramp '{ramp}' at {percent:g}% to {len(selected)} layer(s)")
 
     # ------------------------------------------------------- drag reorder
 
@@ -340,6 +390,8 @@ class DiagramApp(tk.Tk):
                         f"remove and re-add it"
                     )
                 bands.append(available[layer["band"]])
+            ramps = [layer.get("ramp", "gray") for layer in self.layers]
+            opacities = [layer.get("opacity", 1.0) for layer in self.layers]
             image, corners = core.render(
                 bands,
                 z=z,
@@ -348,6 +400,8 @@ class DiagramApp(tk.Tk):
                 mid_left=mid_left,
                 mid_right=mid_right,
                 outline=self.outline_var.get(),
+                ramps=ramps,
+                opacities=opacities,
             )
         except (core.LayerStackError, ValueError, OSError) as exc:
             messagebox.showerror("Render failed", str(exc))
