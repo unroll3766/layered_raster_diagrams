@@ -12,8 +12,9 @@ python app.py            # launch the GUI
 python app.py a.tif b.png  # pre-load layer files
 ```
 
-Dependencies: `numpy` and `pillow` (tkinter ships with Python). Install with
-`conda install numpy pillow` if needed.
+Dependencies: `numpy` and `pillow`; `tifffile` (optional) is used as a
+fallback for TIFFs Pillow cannot read, such as float32 multiband rasters.
+Install with `pip install tifffile` if you load geospatial TIFFs.
 
 ## GUI
 

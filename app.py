@@ -171,15 +171,25 @@ class DiagramApp(tk.Tk):
         self.layer_list.delete(0, tk.END)
         for path in self.layers:
             name = os.path.basename(path)
-            n_frames = ""
-            try:
-                with Image.open(path) as img:
-                    frames = getattr(img, "n_frames", 1)
-                    if frames > 1:
-                        n_frames = f"  [{frames} frames]"
-            except Exception:
-                name += "  (unreadable)"
-            self.layer_list.insert(tk.END, name + n_frames)
+            frames, error = self._probe(path)
+            if error is not None:
+                short = str(error).strip().replace("\n", " ")
+                if len(short) > 60:
+                    short = short[:57] + "..."
+                self.layer_list.insert(tk.END, f"{name}  (unreadable: {short})")
+                self._set_status(f"{path}: {error}")
+            else:
+                suffix = f"  [{frames} frames]" if frames > 1 else ""
+                self.layer_list.insert(tk.END, name + suffix)
+
+    @staticmethod
+    def _probe(path):
+        """Return (frame_count, None) or (None, exception) for a layer file."""
+        try:
+            info = core.probe_file(path)
+            return info["frames"], None
+        except Exception as exc:  # reader errors are display-worthy, not fatal
+            return None, exc
 
     def _selected_indices(self):
         return sorted(self.layer_list.curselection(), reverse=True)

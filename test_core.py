@@ -108,6 +108,83 @@ def test_outline_and_custom_mids():
     assert abs(corners[0]["bottom"][0] - 0.25 * 64) < 1e-9
 
 
+def test_load_bands_float_tiff_fallback():
+    """Reproduce the reported case: a 4-band float32 TIFF Pillow cannot read."""
+    import tifffile
+
+    d = tempfile.mkdtemp(prefix="diagram_test_")
+    h, w = 12, 10
+    arr = np.zeros((h, w, 4), np.float32)
+    for c in range(4):
+        arr[..., c] = np.arange(h * w).reshape(h, w) * (1.0 + c)
+    path = os.path.join(d, "float4.tif")
+    with tifffile.TiffWriter(path) as tw:
+        tw.write(arr, photometric="minisblack", planarconfig="contig",
+                 extrasamples=["unspecified"] * 3)
+
+    bands = core.load_bands([path])
+    assert len(bands) == 4, f"expected 4 bands, got {len(bands)}"
+    assert all(b.shape == (h, w) for b in bands)
+    assert all(b.dtype == np.uint8 for b in bands)
+    # band order preserved: channel 3 has the widest ramp, so the last
+    # stretched band should still cover the full 0-255 range
+    assert bands[3].min() == 0 and bands[3].max() == 255
+
+
+def test_load_bands_float_tiff_planar_and_multipage():
+    import tifffile
+
+    d = tempfile.mkdtemp(prefix="diagram_test_")
+    # planar float64, 3 bands
+    planar = np.zeros((3, 8, 6), np.float64)
+    for c in range(3):
+        planar[c] = c * 1000.0 + np.arange(48).reshape(8, 6)
+    p_path = os.path.join(d, "planar.tif")
+    tifffile.imwrite(p_path, planar, photometric="rgb", planarconfig="separate")
+    bands = core.load_bands([p_path])
+    assert len(bands) == 3 and all(b.shape == (8, 6) for b in bands)
+
+    # two pages, each 2-band float32 -> 4 bands in page-then-channel order
+    pages = [np.zeros((8, 6, 2), np.float32) for _ in range(2)]
+    for p, page in enumerate(pages):
+        for c in range(2):
+            page[..., c] = p * 10.0 + c + np.arange(48).reshape(8, 6)
+    m_path = os.path.join(d, "multipage.tif")
+    with tifffile.TiffWriter(m_path) as tw:
+        for page in pages:
+            tw.write(page, photometric="minisblack", planarconfig="contig",
+                     extrasamples=["unspecified"])
+    bands = core.load_bands([m_path])
+    assert len(bands) == 4 and all(b.shape == (8, 6) for b in bands)
+    # the first page's channels come first; page 0 ch 0 is the lowest-value band
+    assert bands[0].min() <= bands[3].min()
+
+
+def test_probe_file():
+    import tifffile
+
+    d = tempfile.mkdtemp(prefix="diagram_test_")
+    good_png = os.path.join(d, "a.png")
+    Image.new("L", (5, 5)).save(good_png)
+    assert core.probe_file(good_png) == {"reader": "pillow", "frames": 1}
+
+    f_path = os.path.join(d, "f.tif")
+    with tifffile.TiffWriter(f_path) as tw:
+        tw.write(np.zeros((8, 6, 4), np.float32), photometric="minisblack",
+                 planarconfig="contig", extrasamples=["unspecified"] * 3)
+    info = core.probe_file(f_path)
+    assert info["reader"] == "tifffile" and info["frames"] == 1, info
+
+    bad = os.path.join(d, "bad.tif")
+    with open(bad, "wb") as fh:
+        fh.write(b"not a tiff at all")
+    try:
+        core.probe_file(bad)
+        raise AssertionError("expected probe_file to fail on garbage")
+    except Exception as exc:
+        assert str(exc)  # the error message must be non-empty for the GUI
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

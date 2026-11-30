@@ -23,6 +23,7 @@ __all__ = [
     "load_bands",
     "compute_spacing",
     "layer_corners",
+    "probe_file",
     "render",
 ]
 
@@ -49,10 +50,80 @@ def _frame_bands(frame: Image.Image):
     for band in bands:
         arr = np.asarray(band)
         if arr.ndim == 2:
-            yield arr.astype(np.float64)
+            yield arr.astype(np.float32)
         else:
             for c in range(arr.shape[-1]):
-                yield arr[..., c].astype(np.float64)
+                yield arr[..., c].astype(np.float32)
+
+
+def _tifffile_pages(arr: np.ndarray, axes: str):
+    """Normalize a tifffile array to pages of shape (H, W); yield each page."""
+    axes = axes.upper()
+    y, x = axes.index("Y"), axes.index("X")
+    other = tuple(i for i, a in enumerate(axes) if a not in ("Y", "X"))
+    arr = np.transpose(arr, other + (y, x))
+    pages = arr.reshape((-1,) + arr.shape[-2:])
+    for page in pages:
+        yield page.astype(np.float32)
+
+
+def _tifffile_bands(path):
+    """Read a TIFF with tifffile (float and other modes Pillow rejects).
+
+    Handles contiguous, planar, and multi-page layouts: every channel of
+    every page is yielded as one band, in file order.
+    """
+    try:
+        import tifffile
+    except ImportError:
+        raise ValueError(
+            f"{path}: not readable by Pillow, and tifffile is not installed "
+            f"(pip install tifffile)"
+        )
+    with tifffile.TiffFile(path) as tif:
+        for series in tif.series:
+            axes = series.axes or "YX"
+            if "Y" not in axes or "X" not in axes:
+                raise ValueError(f"{path}: unsupported tifffile axes {axes!r}")
+            yield from _tifffile_pages(series.asarray(), axes)
+
+
+def _pil_file_bands(path):
+    """Read every frame and band of a file with PIL; raises on any failure."""
+    bands = []
+    img = Image.open(path)
+    try:
+        for idx in range(getattr(img, "n_frames", 1)):
+            if idx:
+                img.seek(idx)
+            bands.extend(_frame_bands(img))
+    finally:
+        img.close()
+    return bands
+
+
+def probe_file(path):
+    """Cheaply check which reader can open a file and how many frames it has.
+
+    Returns {"reader": ..., "frames": n} or raises the first reader's error.
+    Reads metadata only; no pixel data is loaded.
+    """
+    try:
+        img = Image.open(path)
+        try:
+            return {"reader": "pillow", "frames": getattr(img, "n_frames", 1)}
+        finally:
+            img.close()
+    except Exception as pil_exc:
+        try:
+            import tifffile  # noqa: F401
+        except ImportError:
+            raise pil_exc
+        try:
+            with tifffile.TiffFile(path) as tif:
+                return {"reader": "tifffile", "frames": len(tif.pages)}
+        except Exception:
+            raise pil_exc
 
 
 def _input_bands(obj):
@@ -60,24 +131,27 @@ def _input_bands(obj):
     if isinstance(obj, np.ndarray):
         arr = obj
         if arr.ndim == 2:
-            yield arr.astype(np.float64)
+            yield arr.astype(np.float32)
         elif arr.ndim == 3:
             for c in range(arr.shape[-1]):
-                yield arr[..., c].astype(np.float64)
+                yield arr[..., c].astype(np.float32)
         else:
             raise ValueError(f"array input must be 2-D or 3-D, got shape {arr.shape}")
         return
     if isinstance(obj, Image.Image):
         img = obj
-    else:
-        img = Image.open(obj)
-    try:
         for idx in range(getattr(img, "n_frames", 1)):
             if idx:
                 img.seek(idx)
             yield from _frame_bands(img)
-    finally:
-        img.close()
+        return
+    try:
+        bands = _pil_file_bands(obj)
+    except Exception:
+        # Pillow could not read this file anywhere along the way
+        # (e.g. float32 multiband TIFFs); try tifffile instead.
+        bands = list(_tifffile_bands(obj))
+    yield from bands
 
 
 def _stretch(band: np.ndarray, low: float, high: float) -> np.ndarray:
